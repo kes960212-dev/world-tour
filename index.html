@@ -288,6 +288,7 @@ table.rank tr.clickable:hover{background:#f0faf8}
       <input id="tf-class" type="number" min="1" max="30" placeholder="반">
       <button class="btn teal small" onclick="teacherLoad()">우리 반 조회 🔍</button>
       <button class="btn small" onclick="teacherLoadAll()">전체 학생 보기 👀</button>
+      <button class="btn small" onclick="teacherMerge()" style="background:#e63946;box-shadow:0 4px 0 #b32734">중복 기록 합치기 🧹</button>
       <span id="tf-info" style="font-size:.9rem;color:#1a2a6c;font-family:'Jua'"></span>
     </div>
     <div class="tsum" id="teacher-summary"></div>
@@ -587,6 +588,19 @@ function buildAvatars(){
   const row=document.getElementById('avatar-row');
   row.innerHTML=AVATARS.map(a=>`<div class="avatar-pick${a===selAvatar?' sel':''}" onclick="selectAvatar('${a}')">${a}</div>`).join('');
 }
+function mergeInto(base, d){
+  base.xp=Math.max(base.xp||0, d.xp||0);
+  base.explored=base.explored||{};
+  const ex=d.explored||{};
+  for(const id in ex){
+    if(!base.explored[id]) base.explored[id]=ex[id];
+    else if(!base.explored[id].note && ex[id] && ex[id].note) base.explored[id].note=ex[id].note;
+  }
+  base.badges=Array.from(new Set((base.badges||[]).concat(d.badges||[])));
+  ['school','grade','classNo','studentNo','classKey','nickname','avatar'].forEach(k=>{ if(!base[k]&&d[k]) base[k]=d[k]; });
+  base.updatedAt=Math.max(base.updatedAt||0, d.updatedAt||0);
+  return base;
+}
 function normSchool(s){ return s.replace(/\s+/g,'').replace(/초등학교$/,'초'); }
 async function startAdventure(){
   const sc=normSchool(document.getElementById('in-school').value.trim());
@@ -607,6 +621,22 @@ async function startAdventure(){
       if(snap.exists()){ const d=snap.data();
         P.xp=d.xp||0; P.explored=d.explored||{}; P.badges=d.badges||[]; resumed=true; }
     }catch(e){ console.warn('기록 불러오기 실패', e); }
+    /* 같은 학급·번호로 저장된 다른 기록(예전 방식/중복)을 찾아 하나로 합치기 */
+    try{
+      const q=fb.query(fb.collection(db,'students'), fb.where('classKey','==',P.classKey));
+      const snap2=await fb.getDocs(q);
+      const dupes=[];
+      snap2.forEach(dc=>{ const d=dc.data();
+        if(dc.id!==SID && String(d.studentNo||'')===String(P.studentNo)) dupes.push({id:dc.id, data:d}); });
+      if(dupes.length){
+        const merged={xp:P.xp, explored:P.explored, badges:P.badges};
+        dupes.forEach(x=>mergeInto(merged, x.data));
+        P.xp=merged.xp||0; P.explored=merged.explored||{}; P.badges=merged.badges||[];
+        resumed=true;
+        for(const x of dupes){ try{ await fb.deleteDoc(fb.doc(db,'students',x.id)); }catch(e){} }
+        toast('🧩 여러 개로 나뉘어 있던 내 기록을 하나로 합쳤어요!', 3000);
+      }
+    }catch(e){ console.warn('중복 확인 실패', e); }
   }
   if(!resumed){ /* 서버에 없으면 이 컴퓨터의 백업에서 복구 */
     try{ const raw=localStorage.getItem('wx_profile_'+SID);
@@ -992,6 +1022,39 @@ async function teacherLoad(){
   renderTeacher();
   if(!USE_FIREBASE) toast('연습 모드: 이 컴퓨터의 기록만 보여요. Firebase 연결 시 반 전체가 나타나요.');
 }
+async function teacherMerge(){
+  if(!USE_FIREBASE){ toast('연습 모드에서는 사용할 수 없어요.'); return; }
+  if(!TEACHER_CACHE.length){ toast('먼저 [우리 반 조회]나 [전체 학생 보기]로 명단을 불러오세요.'); return; }
+  const groups={};
+  for(const s of TEACHER_CACHE){
+    const key = (s.classKey && s.studentNo) ? ('k|'+s.classKey+'|'+s.studentNo)
+              : ('n|'+(s.nickname||'?')+'|'+(s.studentNo||'?'));
+    (groups[key]=groups[key]||[]).push(s);
+  }
+  const targets=Object.values(groups).filter(g=>g.length>1);
+  if(!targets.length){ toast('중복된 학생 기록이 없어요! ✨'); return; }
+  const total=targets.reduce((a,g)=>a+g.length-1,0);
+  if(!confirm('같은 학생으로 보이는 중복 기록 '+targets.length+'명('+total+'개 문서)을 하나로 합칠까요?\n탐험 기록과 일지는 모두 보존되고, XP는 가장 높은 값을 사용합니다.')) return;
+  let done=0;
+  for(const g of targets){
+    g.sort((a,b)=>(b.xp||0)-(a.xp||0));
+    let canonId;
+    const withKey=g.find(s=>s.school&&s.grade&&s.classNo&&s.studentNo);
+    if(withKey) canonId=(withKey.school+'_'+withKey.grade+'_'+withKey.classNo+'_'+withKey.studentNo).replace(/[^0-9A-Za-z가-힣_-]/g,'_');
+    else canonId=g[0]._id;
+    const merged={};
+    for(const s of g) mergeInto(merged, s);
+    delete merged._id;
+    merged.level=levelOf(merged.xp||0);
+    merged.exploredCount=Object.keys(merged.explored||{}).length;
+    try{
+      await fb.setDoc(fb.doc(db,'students',canonId), merged, {merge:true});
+      for(const s of g){ if(s._id!==canonId){ try{ await fb.deleteDoc(fb.doc(db,'students',s._id)); done++; }catch(e){} } }
+    }catch(e){ toast('일부 병합 실패: 잠시 후 다시 시도해 보세요.'); }
+  }
+  toast('🧹 중복 기록 '+done+'개를 정리했어요!');
+  teacherLoadAll();
+}
 function noteCount(s){ return Object.values(s.explored||{}).filter(e=>e&&e.note).length; }
 function fmtTime(ts){
   if(!ts) return '-';
@@ -1064,7 +1127,7 @@ function teacherCSV(){
   a.click();
 }
 window.teacherLogin=teacherLogin; window.openTeacher=openTeacher;
-window.teacherDetail=teacherDetail; window.teacherCSV=teacherCSV; window.teacherLoad=teacherLoad; window.teacherLoadAll=teacherLoadAll;
+window.teacherDetail=teacherDetail; window.teacherCSV=teacherCSV; window.teacherLoad=teacherLoad; window.teacherLoadAll=teacherLoadAll; window.teacherMerge=teacherMerge;
 window.logout=logout; window.mapZoom=mapZoom; window.mapZoomReset=mapZoomReset;
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='hidden' && (SID||uid) && P.nickname){
