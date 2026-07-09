@@ -264,7 +264,7 @@ table.rank tr.clickable:hover{background:#f0faf8}
     </div>
     <div class="tabpanel" id="mi-panel"></div>
     <div class="note-area">
-      <div class="jua" style="margin-bottom:6px">✏️ 나의 탐험 일지 <span style="font-size:.8rem;color:#888;font-family:'Gowun Dodum'">— 새로 알게 된 점을 한 줄로!</span></div>
+      <div class="jua" style="margin-bottom:6px">✏️ 나의 탐험 일지 <span style="font-size:.8rem;color:#888;font-family:'Gowun Dodum'">— 새로 알게 된 점을 한 줄로! (꼭 써야 넘어갈 수 있어요)</span></div>
       <textarea id="mi-note" placeholder="예) 이 나라 사람들은 쌀국수를 즐겨 먹는다!"></textarea>
     </div>
     <div class="modal-actions">
@@ -892,7 +892,14 @@ function openInfo(c, gain, isNew, review){
 }
 function saveNoteAndClose(){
   const note=document.getElementById('mi-note').value.trim();
-  if(curInfo && P.explored[curInfo.id]){ P.explored[curInfo.id].note=note; saveProfile(); }
+  if(curInfo && P.explored[curInfo.id]){
+    if(!note){
+      toast('✏️ 탐험 일지를 한 줄 이상 써야 다음으로 넘어갈 수 있어요!');
+      document.getElementById('mi-note').focus();
+      return;
+    }
+    P.explored[curInfo.id].note=note; saveProfile();
+  }
   document.getElementById('modal-info').classList.remove('show');
   updateHUD();
   if(fromReview){ openPassport(); return; }
