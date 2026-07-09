@@ -140,6 +140,10 @@ table.rank tr.me{background:#fff8e6}
 .tfilter{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0 12px}
 .tfilter input,.tfilter select{font-size:.95rem;padding:8px 10px;border-radius:10px;border:2px solid #dfe3f0;font-family:'Gowun Dodum'}
 #tf-school{width:150px} #tf-class{width:70px}
+.zoombtns{position:absolute;right:12px;bottom:12px;display:flex;flex-direction:column;gap:6px;z-index:5}
+.zoombtns button{width:42px;height:42px;border-radius:12px;border:none;font-size:1.25rem;font-family:'Jua';background:#fff;color:#1a2a6c;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer}
+.zoombtns button:hover{background:#ffd166}
+.maphint{position:absolute;left:12px;top:10px;background:rgba(255,255,255,.88);border-radius:10px;padding:4px 12px;font-size:.8rem;color:#345;z-index:5}
 /* ---------- TEACHER ---------- */
 .tsum{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 14px}
 .tsum .tcard{background:#f0f4ff;border-radius:14px;padding:10px 18px;text-align:center;flex:1;min-width:110px}
@@ -170,6 +174,7 @@ table.rank tr.clickable:hover{background:#f0faf8}
     <button class="btn ghost small" onclick="showScreen('home')">🏠 홈</button>
     <button class="btn ghost small" onclick="openPassport()">📔 탐험 여권</button>
     <button class="btn ghost small" onclick="openRank()">🏆 랭킹</button>
+    <button class="btn ghost small" onclick="logout()">🚪 로그아웃</button>
   </div>
 </div>
 
@@ -281,12 +286,13 @@ table.rank tr.clickable:hover{background:#f0faf8}
       <select id="tf-grade"><option value="">학년</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option selected>6</option></select>
       <input id="tf-class" type="number" min="1" max="30" placeholder="반">
       <button class="btn teal small" onclick="teacherLoad()">우리 반 조회 🔍</button>
+      <button class="btn small" onclick="teacherLoadAll()">전체 학생 보기 👀</button>
       <span id="tf-info" style="font-size:.9rem;color:#1a2a6c;font-family:'Jua'"></span>
     </div>
     <div class="tsum" id="teacher-summary"></div>
     <table class="rank">
-      <thead><tr><th>번호</th><th>학생</th><th>레벨</th><th>XP</th><th>탐험 국가</th><th>배지</th><th>일지 수</th><th>최근 활동</th></tr></thead>
-      <tbody id="teacher-body"><tr><td colspan="8">불러오는 중...</td></tr></tbody>
+      <thead><tr><th>학급</th><th>번호</th><th>학생</th><th>레벨</th><th>XP</th><th>탐험 국가</th><th>배지</th><th>일지 수</th><th>최근 활동</th></tr></thead>
+      <tbody id="teacher-body"><tr><td colspan="9">불러오는 중...</td></tr></tbody>
     </table>
     <div style="color:#888;font-size:.85rem;margin-top:8px">학생 줄을 클릭하면 탐험한 나라와 일지 전체 내용을 볼 수 있어요.</div>
   </div>
@@ -464,17 +470,7 @@ async function initFirebase(){
     fb = fsMod;
     const cred = await authMod.signInAnonymously(auth);
     uid = cred.user.uid;
-    setStatus('서버 연결 완료! 진행 상황이 자동 저장됩니다. ✅');
-    /* 이전 기록 불러오기 */
-    const snap = await fb.getDoc(fb.doc(db,'students',uid));
-    if(snap.exists()){
-      const d = snap.data();
-      P = Object.assign(P, d);
-      document.getElementById('nickname').value = P.nickname||'';
-      if(P.avatar) selectAvatar(P.avatar);
-      fillIdFields();
-      setStatus(`어서 와요, ${P.nickname||'탐험가'}님! 이어서 모험할 수 있어요. ✅`);
-    }
+    setStatus('서버 연결 완료! 접속하면 자기 기록을 자동으로 이어서 시작해요. ✅');
   }catch(e){
     console.warn('Firebase 연결 실패, 연습 모드로 전환:', e);
     USE_FIREBASE=false;
@@ -485,6 +481,7 @@ function setStatus(t){ document.getElementById('login-status').textContent=t; }
 
 /* ---------------- 플레이어 상태 ---------------- */
 let P = { nickname:'', avatar:'🧭', xp:0, explored:{}, badges:[] };
+let SID = null; /* 학생 고유 키: 학교_학년_반_번호 */
 const AVATARS = ['🧭','🦊','🐯','🐰','🦖','🐧','🦄','👩‍🚀','🕵️','🐢'];
 const TITLES = [[0,'새싹 탐험가'],[3,'견습 탐험가'],[5,'용감한 탐험가'],[7,'세계 여행가'],[10,'대륙 정복자'],[13,'지리 박사'],[16,'전설의 탐험가']];
 function levelOf(xp){ return Math.min(20, Math.floor(Math.sqrt(xp/40))+1); }
@@ -514,6 +511,7 @@ function checkBadges(){
 /* ---------------- 저장 ---------------- */
 let saveTimer=null;
 function saveProfile(){
+  const target=SID||uid;
   clearTimeout(saveTimer);
   saveTimer=setTimeout(async ()=>{
     const data = {nickname:P.nickname, avatar:P.avatar, xp:P.xp, level:levelOf(P.xp),
@@ -521,21 +519,21 @@ function saveProfile(){
       classKey:P.classKey||'',
       explored:P.explored, badges:P.badges, exploredCount:Object.keys(P.explored).length,
       updatedAt:Date.now()};
-    if(USE_FIREBASE && uid){
-      try{ await fb.setDoc(fb.doc(db,'students',uid), data, {merge:true}); }
+    if(USE_FIREBASE && target){
+      try{ await fb.setDoc(fb.doc(db,'students',target), data, {merge:true}); }
       catch(e){ console.warn('저장 실패', e); }
     }else{
-      try{ localStorage.setItem('wx_profile', JSON.stringify(data)); }catch(e){}
+      try{ localStorage.setItem('wx_profile_'+(target||'default'), JSON.stringify(data)); }catch(e){}
     }
   }, 400);
 }
 function loadLocal(){
   try{
-    const raw = localStorage.getItem('wx_profile');
-    if(raw){ P=Object.assign(P, JSON.parse(raw));
-      document.getElementById('nickname').value=P.nickname||'';
-      if(P.avatar) selectAvatar(P.avatar);
-      fillIdFields();
+    const pre=localStorage.getItem('wx_prefill');
+    if(pre){ const d=JSON.parse(pre);
+      if(d.school) document.getElementById('in-school').value=d.school;
+      if(d.grade) document.getElementById('in-grade').value=d.grade;
+      if(d.classNo) document.getElementById('in-class').value=d.classNo;
     }
   }catch(e){}
 }
@@ -572,7 +570,7 @@ function buildAvatars(){
   const row=document.getElementById('avatar-row');
   row.innerHTML=AVATARS.map(a=>`<div class="avatar-pick${a===selAvatar?' sel':''}" onclick="selectAvatar('${a}')">${a}</div>`).join('');
 }
-function startAdventure(){
+async function startAdventure(){
   const sc=document.getElementById('in-school').value.trim();
   const gr=document.getElementById('in-grade').value;
   const cl=document.getElementById('in-class').value.trim();
@@ -581,14 +579,38 @@ function startAdventure(){
   if(!sc||!gr||!cl){ toast('학교 이름, 학년, 반을 입력해 주세요! 🏫'); return; }
   if(!no){ toast('출석 번호를 입력해 주세요! 🔢'); return; }
   if(!nick){ toast('탐험가 이름을 입력해 주세요! ✏️'); return; }
-  P.school=sc; P.grade=gr; P.classNo=cl; P.studentNo=parseInt(no)||no;
-  P.classKey=sc+'|'+gr+'|'+cl;
-  P.nickname=nick; P.avatar=selAvatar;
+  SID=(sc+'_'+gr+'_'+cl+'_'+no).replace(/[^0-9A-Za-z가-힣_-]/g,'_');
+  P={ nickname:nick, avatar:selAvatar, xp:0, explored:{}, badges:[],
+      school:sc, grade:gr, classNo:cl, studentNo:parseInt(no)||no, classKey:sc+'|'+gr+'|'+cl };
+  let resumed=false;
+  if(USE_FIREBASE && db){
+    try{
+      const snap=await fb.getDoc(fb.doc(db,'students',SID));
+      if(snap.exists()){ const d=snap.data();
+        P.xp=d.xp||0; P.explored=d.explored||{}; P.badges=d.badges||[]; resumed=true; }
+    }catch(e){ console.warn('기록 불러오기 실패', e); }
+  }else{
+    try{ const raw=localStorage.getItem('wx_profile_'+SID);
+      if(raw){ const d=JSON.parse(raw); P.xp=d.xp||0; P.explored=d.explored||{}; P.badges=d.badges||[]; resumed=true; } }catch(e){}
+  }
+  try{ localStorage.setItem('wx_prefill', JSON.stringify({school:sc, grade:gr, classNo:cl})); }catch(e){}
   saveProfile();
   document.getElementById('hud').classList.add('show');
   updateHUD();
   showScreen('home');
-  toast(`${P.avatar} ${nick} 탐험가님, 환영합니다!`);
+  toast(resumed? `📖 다시 온 걸 환영해요, ${nick} 탐험가! 기록을 이어서 시작해요.`
+               : `${P.avatar} ${nick} 탐험가님, 환영합니다!`);
+}
+function logout(){
+  saveProfile(); /* 현재 학생 기록 저장 (호출 시점 SID로 저장됨) */
+  SID=null;
+  P={ nickname:'', avatar:'🧭', xp:0, explored:{}, badges:[] };
+  document.getElementById('hud').classList.remove('show');
+  document.getElementById('nickname').value='';
+  document.getElementById('in-num').value='';
+  selectAvatar('🧭');
+  showScreen('login');
+  setStatus('로그아웃되었어요. 다음 탐험가는 자기 학급 정보와 번호로 접속하세요! 👋');
 }
 
 /* ---------------- 홈(대륙 선택) ---------------- */
@@ -648,7 +670,7 @@ function openStage(key){
 }
 
 /* ---------------- 지도 ---------------- */
-let WORLD=null, mapPath=null, mapSvg=null;
+let WORLD=null, mapPath=null, mapSvg=null, mapZoomBehavior=null;
 async function loadWorld(){
   if(WORLD) return WORLD;
   WORLD = topojson.feature(WORLD_TOPO, WORLD_TOPO.objects.countries).features;
@@ -668,7 +690,8 @@ async function drawMap(contKey){
   mapPath=d3.geoPath(proj);
   const wrap=d3.select('#map-wrap'); wrap.selectAll('*').remove();
   mapSvg=wrap.append('svg').attr('viewBox',`0 0 ${W} ${H}`);
-  mapSvg.append('g').selectAll('path').data(feats).join('path')
+  const root=mapSvg.append('g').attr('class','maproot');
+  root.append('g').selectAll('path').data(feats).join('path')
     .attr('d',mapPath)
     .attr('class',f=>{
       const id=String(f.id);
@@ -678,7 +701,7 @@ async function drawMap(contKey){
     .attr('data-id',f=>String(f.id))
     .on('click',(ev,f)=>handleMapClick(String(f.id), f));
   /* 작은 나라 클릭 도우미 */
-  const g2=mapSvg.append('g');
+  const g2=root.append('g');
   contFeats.filter(f=>TINY.has(String(f.id))).forEach(f=>{
     const c=mapPath.centroid(f);
     if(isNaN(c[0])) return;
@@ -687,7 +710,22 @@ async function drawMap(contKey){
       .attr('data-id',String(f.id))
       .on('click',()=>handleMapClick(String(f.id), f));
   });
+  /* 지도 확대·이동 */
+  mapZoomBehavior=d3.zoom().scaleExtent([1,12])
+    .on('zoom',ev=>{
+      root.attr('transform',ev.transform);
+      root.selectAll('.country').attr('stroke-width',0.6/ev.transform.k);
+      root.selectAll('.tiny-target').attr('r',13/Math.sqrt(ev.transform.k));
+    });
+  mapSvg.call(mapZoomBehavior).on('dblclick.zoom',null);
+  wrap.append('div').attr('class','zoombtns').html(
+    '<button onclick="mapZoom(1.6)" title="확대">＋</button>'+
+    '<button onclick="mapZoom(0.63)" title="축소">－</button>'+
+    '<button onclick="mapZoomReset()" title="원래대로">⟲</button>');
+  wrap.append('div').attr('class','maphint').text('🔍 휠·＋－ 버튼으로 확대, 드래그로 이동!');
 }
+function mapZoom(f){ if(mapSvg&&mapZoomBehavior) mapSvg.transition().duration(250).call(mapZoomBehavior.scaleBy, f); }
+function mapZoomReset(){ if(mapSvg&&mapZoomBehavior) mapSvg.transition().duration(300).call(mapZoomBehavior.transform, d3.zoomIdentity); }
 
 /* ---------------- 퀴즈 ---------------- */
 let QS=null; /* {list, idx, hearts, wrongs, locked, cont, tier} */
@@ -837,17 +875,16 @@ async function openRank(){
   }
   body.innerHTML='<tr><td colspan="5">불러오는 중...</td></tr>';
   try{
-    let q;
-    if(P.classKey) q=fb.query(fb.collection(db,'students'), fb.where('classKey','==',P.classKey));
-    else q=fb.query(fb.collection(db,'students'), fb.orderBy('xp','desc'), fb.limit(10));
-    const snap=await fb.getDocs(q);
+    const snap=await fb.getDocs(fb.collection(db,'students'));
     let docs=[]; snap.forEach(d=>docs.push({id:d.id, data:d.data()}));
+    /* 우리 반 + 학급 정보가 없는 예전 기록도 함께 표시 */
+    if(P.classKey) docs=docs.filter(x=>!x.data.classKey || x.data.classKey===P.classKey);
     docs.sort((a,b)=>(b.data.xp||0)-(a.data.xp||0)); docs=docs.slice(0,10);
     let rows='', rank=1;
     docs.forEach(docu=>{
       const d=docu.data;
       const medal=rank===1?'🥇':rank===2?'🥈':rank===3?'🥉':rank;
-      rows+=`<tr${docu.id===uid?' class="me"':''}><td>${medal}</td><td>${d.avatar||'🧭'} ${d.nickname||'?'}</td><td>Lv.${d.level||1}</td><td>${d.xp||0}</td><td>${d.exploredCount||0}</td></tr>`;
+      rows+=`<tr${docu.id===(SID||uid)?' class="me"':''}><td>${medal}</td><td>${d.avatar||'🧭'} ${d.nickname||'?'}</td><td>Lv.${d.level||1}</td><td>${d.xp||0}</td><td>${d.exploredCount||0}</td></tr>`;
       rank++;
     });
     body.innerHTML=rows||'<tr><td colspan="5">아직 기록이 없어요.</td></tr>';
@@ -875,7 +912,35 @@ async function openTeacher(){
   document.getElementById('hud').classList.remove('show');
   TEACHER_CACHE=[];
   document.getElementById('teacher-summary').innerHTML='';
-  document.getElementById('teacher-body').innerHTML='<tr><td colspan="8">위에서 학교 이름·학년·반을 입력하고 [우리 반 조회]를 눌러 주세요.</td></tr>';
+  document.getElementById('teacher-body').innerHTML='<tr><td colspan="9">학교 이름·학년·반을 입력해 [우리 반 조회]를 누르거나, [전체 학생 보기]를 눌러 주세요.</td></tr>';
+}
+async function teacherLoadAll(){
+  const body=document.getElementById('teacher-body');
+  body.innerHTML='<tr><td colspan="9">불러오는 중...</td></tr>';
+  document.getElementById('tf-info').textContent='';
+  let students=[];
+  if(USE_FIREBASE && db){
+    try{
+      const snap=await fb.getDocs(fb.collection(db,'students'));
+      snap.forEach(d=>students.push(Object.assign({_id:d.id}, d.data())));
+    }catch(e){
+      body.innerHTML='<tr><td colspan="9">불러오기 실패: 인터넷 연결과 Firestore 규칙을 확인하세요.</td></tr>';
+      return;
+    }
+  }else if(P.nickname){
+    students=[{_id:'local', school:P.school, grade:P.grade, classNo:P.classNo, studentNo:P.studentNo,
+      nickname:P.nickname, avatar:P.avatar, xp:P.xp, level:levelOf(P.xp),
+      explored:P.explored, badges:P.badges, updatedAt:Date.now()}];
+  }
+  document.getElementById('tf-info').textContent='전체 학생 '+students.length+'명';
+  students.sort((a,b)=>{
+    const ka=a.classKey||'힣힣', kb=b.classKey||'힣힣';
+    if(ka!==kb) return ka<kb?-1:1;
+    return (parseInt(a.studentNo)||999)-(parseInt(b.studentNo)||999) || (b.xp||0)-(a.xp||0);
+  });
+  TEACHER_CACHE=students;
+  renderTeacher();
+  if(!USE_FIREBASE) toast('연습 모드: 이 컴퓨터의 기록만 보여요.');
 }
 async function teacherLoad(){
   const sc=document.getElementById('tf-school').value.trim();
@@ -884,7 +949,7 @@ async function teacherLoad(){
   if(!sc||!gr||!cl){ toast('학교 이름, 학년, 반을 모두 입력해 주세요!'); return; }
   const key=sc+'|'+gr+'|'+cl;
   const body=document.getElementById('teacher-body');
-  body.innerHTML='<tr><td colspan="8">불러오는 중...</td></tr>';
+  body.innerHTML='<tr><td colspan="9">불러오는 중...</td></tr>';
   document.getElementById('tf-info').textContent='';
   let students=[];
   if(USE_FIREBASE && db){
@@ -893,7 +958,7 @@ async function teacherLoad(){
       const snap=await fb.getDocs(q);
       snap.forEach(d=>students.push(Object.assign({_id:d.id}, d.data())));
     }catch(e){
-      body.innerHTML='<tr><td colspan="8">불러오기 실패: 인터넷 연결과 Firestore 규칙을 확인하세요.</td></tr>';
+      body.innerHTML='<tr><td colspan="9">불러오기 실패: 인터넷 연결과 Firestore 규칙을 확인하세요.</td></tr>';
       return;
     }
   }else if(P.nickname && P.classKey===key){
@@ -924,9 +989,10 @@ function renderTeacher(){
     <div class="tcard"><div class="v">${totalExp}</div><div class="k">탐험 기록(누적)</div></div>
     <div class="tcard"><div class="v">${totalNotes}</div><div class="k">작성된 탐험 일지</div></div>`;
   const body=document.getElementById('teacher-body');
-  if(!st.length){ body.innerHTML='<tr><td colspan="8">아직 참여한 학생이 없어요.</td></tr>'; return; }
+  if(!st.length){ body.innerHTML='<tr><td colspan="9">아직 참여한 학생이 없어요.</td></tr>'; return; }
   body.innerHTML=st.map((s,i)=>{
     return `<tr class="clickable" onclick="teacherDetail(${i})">
+      <td>${s.school?(s.school+' '+(s.grade||'')+'-'+(s.classNo||'')):'(예전 기록)'}</td>
       <td>${s.studentNo?s.studentNo+'번':'-'}</td><td>${s.avatar||'🧭'} ${s.nickname||'?'}</td>
       <td>Lv.${s.level||levelOf(s.xp||0)}</td><td>${s.xp||0}</td>
       <td>${Object.keys(s.explored||{}).length}개국</td>
@@ -977,7 +1043,8 @@ function teacherCSV(){
   a.click();
 }
 window.teacherLogin=teacherLogin; window.openTeacher=openTeacher;
-window.teacherDetail=teacherDetail; window.teacherCSV=teacherCSV; window.teacherLoad=teacherLoad;
+window.teacherDetail=teacherDetail; window.teacherCSV=teacherCSV; window.teacherLoad=teacherLoad; window.teacherLoadAll=teacherLoadAll;
+window.logout=logout; window.mapZoom=mapZoom; window.mapZoomReset=mapZoomReset;
 function fillIdFields(){
   try{
     if(P.school) document.getElementById('in-school').value=P.school;
@@ -989,11 +1056,11 @@ function fillIdFields(){
 
 
 buildAvatars();
-if(!USE_FIREBASE) loadLocal();
+loadLocal();
 initFirebase();
 loadWorld(); /* 미리 불러두기 */
 document.getElementById('nickname').addEventListener('keydown',e=>{ if(e.key==='Enter') startAdventure(); });
 </script>
 </body>
 </html>
-       
+       
