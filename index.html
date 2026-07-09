@@ -170,6 +170,7 @@ table.rank tr.clickable:hover{background:#f0faf8}
     <div class="xpbar"><div id="hud-xpfill"></div></div><span id="hud-xp" style="font-size:.8rem">0 XP</span>
   </div>
   <div class="hud-card">🗺️ <span id="hud-explored" class="jua">0</span>개국 탐험</div>
+  <div class="hud-card" id="hud-save" style="font-size:.78rem">💾</div>
   <div id="hud-right">
     <button class="btn ghost small" onclick="showScreen('home')">🏠 홈</button>
     <button class="btn ghost small" onclick="openPassport()">📔 탐험 여권</button>
@@ -509,23 +510,39 @@ function checkBadges(){
 }
 
 /* ---------------- 저장 ---------------- */
-let saveTimer=null;
+let saveTimer=null, lastFailToast=0;
+function setSaveState(mode){
+  const el=document.getElementById('hud-save'); if(!el) return;
+  const t=new Date(), hm=String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');
+  if(mode==='ok'){ el.textContent='💾 '+hm+' 서버 저장됨'; el.style.color='#b9f0dc'; }
+  else if(mode==='fail'){ el.textContent='⚠️ 서버 저장 실패!'; el.style.color='#ffd166'; }
+  else { el.textContent='💾 연습 모드(이 컴퓨터에만 저장)'; el.style.color='#fff'; }
+}
+function buildSaveData(){
+  return {nickname:P.nickname, avatar:P.avatar, xp:P.xp, level:levelOf(P.xp),
+    school:P.school||'', grade:P.grade||'', classNo:P.classNo||'', studentNo:P.studentNo||'',
+    classKey:P.classKey||'',
+    explored:P.explored, badges:P.badges, exploredCount:Object.keys(P.explored).length,
+    updatedAt:Date.now()};
+}
+async function doSave(target){
+  if(!target) return;
+  const data=buildSaveData();
+  /* 어떤 경우든 이 컴퓨터에 백업을 남긴다 */
+  try{ localStorage.setItem('wx_profile_'+target, JSON.stringify(data)); }catch(e){}
+  if(USE_FIREBASE){
+    try{ await fb.setDoc(fb.doc(db,'students',target), data, {merge:true}); setSaveState('ok'); }
+    catch(e){
+      console.warn('저장 실패', e); setSaveState('fail');
+      if(Date.now()-lastFailToast>60000){ lastFailToast=Date.now();
+        toast('⚠️ 서버 저장에 실패했어요! 기록은 이 컴퓨터에 백업 중이에요. 선생님께 알려 주세요.', 4000); }
+    }
+  }else{ setSaveState('local'); }
+}
 function saveProfile(){
   const target=SID||uid;
   clearTimeout(saveTimer);
-  saveTimer=setTimeout(async ()=>{
-    const data = {nickname:P.nickname, avatar:P.avatar, xp:P.xp, level:levelOf(P.xp),
-      school:P.school||'', grade:P.grade||'', classNo:P.classNo||'', studentNo:P.studentNo||'',
-      classKey:P.classKey||'',
-      explored:P.explored, badges:P.badges, exploredCount:Object.keys(P.explored).length,
-      updatedAt:Date.now()};
-    if(USE_FIREBASE && target){
-      try{ await fb.setDoc(fb.doc(db,'students',target), data, {merge:true}); }
-      catch(e){ console.warn('저장 실패', e); }
-    }else{
-      try{ localStorage.setItem('wx_profile_'+(target||'default'), JSON.stringify(data)); }catch(e){}
-    }
-  }, 400);
+  saveTimer=setTimeout(()=>doSave(target), 300);
 }
 function loadLocal(){
   try{
@@ -570,8 +587,9 @@ function buildAvatars(){
   const row=document.getElementById('avatar-row');
   row.innerHTML=AVATARS.map(a=>`<div class="avatar-pick${a===selAvatar?' sel':''}" onclick="selectAvatar('${a}')">${a}</div>`).join('');
 }
+function normSchool(s){ return s.replace(/\s+/g,'').replace(/초등학교$/,'초'); }
 async function startAdventure(){
-  const sc=document.getElementById('in-school').value.trim();
+  const sc=normSchool(document.getElementById('in-school').value.trim());
   const gr=document.getElementById('in-grade').value;
   const cl=document.getElementById('in-class').value.trim();
   const no=document.getElementById('in-num').value.trim();
@@ -589,9 +607,12 @@ async function startAdventure(){
       if(snap.exists()){ const d=snap.data();
         P.xp=d.xp||0; P.explored=d.explored||{}; P.badges=d.badges||[]; resumed=true; }
     }catch(e){ console.warn('기록 불러오기 실패', e); }
-  }else{
+  }
+  if(!resumed){ /* 서버에 없으면 이 컴퓨터의 백업에서 복구 */
     try{ const raw=localStorage.getItem('wx_profile_'+SID);
-      if(raw){ const d=JSON.parse(raw); P.xp=d.xp||0; P.explored=d.explored||{}; P.badges=d.badges||[]; resumed=true; } }catch(e){}
+      if(raw){ const d=JSON.parse(raw);
+        P.xp=d.xp||0; P.explored=d.explored||{}; P.badges=d.badges||[]; resumed=true;
+        if(USE_FIREBASE) toast('💾 이 컴퓨터에 남아 있던 백업 기록을 복구해서 서버에 다시 저장할게요!', 3500); } }catch(e){}
   }
   try{ localStorage.setItem('wx_prefill', JSON.stringify({school:sc, grade:gr, classNo:cl})); }catch(e){}
   saveProfile();
@@ -943,7 +964,7 @@ async function teacherLoadAll(){
   if(!USE_FIREBASE) toast('연습 모드: 이 컴퓨터의 기록만 보여요.');
 }
 async function teacherLoad(){
-  const sc=document.getElementById('tf-school').value.trim();
+  const sc=normSchool(document.getElementById('tf-school').value.trim());
   const gr=document.getElementById('tf-grade').value;
   const cl=document.getElementById('tf-class').value.trim();
   if(!sc||!gr||!cl){ toast('학교 이름, 학년, 반을 모두 입력해 주세요!'); return; }
@@ -1045,6 +1066,11 @@ function teacherCSV(){
 window.teacherLogin=teacherLogin; window.openTeacher=openTeacher;
 window.teacherDetail=teacherDetail; window.teacherCSV=teacherCSV; window.teacherLoad=teacherLoad; window.teacherLoadAll=teacherLoadAll;
 window.logout=logout; window.mapZoom=mapZoom; window.mapZoomReset=mapZoomReset;
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden' && (SID||uid) && P.nickname){
+    clearTimeout(saveTimer); doSave(SID||uid);
+  }
+});
 function fillIdFields(){
   try{
     if(P.school) document.getElementById('in-school').value=P.school;
